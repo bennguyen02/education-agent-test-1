@@ -1,15 +1,18 @@
 import os
-import streamlit as st
-from openai import OpenAI
 import uuid
 import requests
+import streamlit as st
+from openai import OpenAI
+
+# Toggle this to False once you confirm Google Sheets logging works
+SHOW_LOG_STATUS = True
 
 # 1. PAGE SETUP
 st.set_page_config(page_title="U.S. STEM Study Abroad Coach", page_icon="🎓")
 st.title("🎓 U.S. STEM Exploration Coach")
 st.caption("Brainstorming & starting resources for Vietnamese high school students.")
 
-# 2. LOAD API KEY & OPTIONAL CLASS PASSCODE SAFELY
+# 2. LOAD SECRETS SAFELY
 def get_secret(key_name, default=None):
     try:
         return st.secrets[key_name]
@@ -17,13 +20,14 @@ def get_secret(key_name, default=None):
         return os.environ.get(key_name, default)
 
 API_KEY = get_secret("DEEPSEEK_API_KEY")
-CLASS_CODE = get_secret("CLASS_CODE")  # Optional: set in Secrets to block strangers
+CLASS_CODE = get_secret("CLASS_CODE")
 LOG_WEBHOOK_URL = get_secret("LOG_WEBHOOK_URL")
 
 if not API_KEY:
     st.error("Missing DEEPSEEK_API_KEY. Please add it to your Streamlit Secrets or environment variables.")
     st.stop()
 
+# Optional student passcode gate
 if CLASS_CODE and not st.session_state.get("authenticated", False):
     code_input = st.text_input("Enter your student access code:", type="password")
     if st.button("Enter"):
@@ -40,30 +44,7 @@ def get_client(api_key):
 
 client = get_client(API_KEY)
 
-def log_turn(session_id, profile, user_msg, bot_reply, tokens):
-    if not LOG_WEBHOOK_URL:
-        print("LOG DEBUG: LOG_WEBHOOK_URL is empty or missing!")
-        return
-    try:
-        r = requests.post(
-            LOG_WEBHOOK_URL,
-            json={
-                "session_id": session_id,
-                "grade": profile["Grade"],
-                "major": profile["Major"],
-                "aid": profile["Aid"],
-                "clarity": profile["Clarity"],
-                "user_message": user_msg,
-                "bot_reply": bot_reply,
-                "tokens": tokens,
-            },
-            timeout=10,
-        )
-        print("LOG DEBUG:", r.status_code, r.text[:120])
-    except Exception as e:
-        print("LOG ERROR:", e)
-
-# 3. DETERMINISTIC RULE MAPPING
+# 3. DETERMINISTIC RULE MAPPING (Customize rules and sources here)
 GRADE_RULES = {
     "Grade 10": "Push curiosity, foundational exploration, and independent side projects. Discourage stressing over specific college rankings yet.",
     "Grade 11": "Focus on narrowing STEM sub-fields, finding summer research/project ideas, and understanding how U.S. applications evaluate depth.",
@@ -99,7 +80,6 @@ SOURCE_BANK = """
 
 def build_system_prompt(grade, major, aid, clarity):
     return f"""
-
 === ROLE & MISSION ===
 You are a strict, Socratic college exploration coach for a Vietnamese high school student interested in studying STEM in the United States. Your goal is to push them to think critically and do their own research. NEVER coddle them, NEVER write long guides, and NEVER build a college list for them.
 
@@ -125,11 +105,14 @@ You are a strict, Socratic college exploration coach for a Vietnamese high schoo
 === APPROVED SOURCE BANK ===
 {SOURCE_BANK}
 """
+
 def log_turn(session_id, profile, user_msg, bot_reply, tokens):
     if not LOG_WEBHOOK_URL:
+        st.session_state.log_status = "Missing LOG_WEBHOOK_URL in Secrets"
+        print("[LOG] Missing LOG_WEBHOOK_URL", flush=True)
         return
     try:
-        requests.post(
+        r = requests.post(
             LOG_WEBHOOK_URL,
             json={
                 "session_id": session_id,
@@ -141,23 +124,28 @@ def log_turn(session_id, profile, user_msg, bot_reply, tokens):
                 "bot_reply": bot_reply,
                 "tokens": tokens,
             },
-            timeout=3,  # Never slow down or crash the student's chat if logging lags
+            timeout=10,
         )
-    except Exception:
-        pass
+        status_msg = f"Status {r.status_code}: {r.text[:80]}"
+        st.session_state.log_status = status_msg
+        print(f"[LOG] {status_msg}", flush=True)
+    except Exception as e:
+        err_msg = f"Error: {e}"
+        st.session_state.log_status = err_msg
+        print(f"[LOG ERROR] {err_msg}", flush=True)
 
 def call_deepseek(messages_history):
     response = client.chat.completions.create(
-        model="deepseek-flash",
+        model="deepseek-chat",
         messages=messages_history,
-        temperature=0.6,
-        max_tokens=600,  # Hard safety cap so responses stay short
+        temperature=0.4,
+        max_tokens=400,
     )
-    reply = response.choices[0].message.content
+    reply = response.choices[0].message.content or ""
     tokens = response.usage.total_tokens if response.usage else 0
     return reply, tokens
 
-# 4. PRE-CHAT FORM
+# 4. PRE-CHAT FORM (Student selects characteristics first)
 if "messages" not in st.session_state:
     st.subheader("Before we start, tell me your profile:")
 
@@ -176,7 +164,6 @@ if "messages" not in st.session_state:
             "your first open-ended brainstorming question. Do not give resources yet."
         )
 
-        # api_messages includes the hidden system prompt + trigger
         api_messages = [
             {"role": "system", "content": system_prompt},
             {"role": "user", "content": initial_trigger},
@@ -192,13 +179,22 @@ if "messages" not in st.session_state:
         api_messages.append({"role": "assistant", "content": opening_text})
 
         st.session_state.profile = {
-            "Grade": grade, "Major": major, "Aid": aid, "Clarity": clarity
+            "Grade": grade,
+            "Major": major,
+            "Aid": aid,
+            "Clarity": clarity,
         }
         st.session_state.session_id = str(uuid.uuid4())[:8]
-        log_turn(st.session_state.session_id, st.session_state.profile, "[SESSION STARTED]", opening_text, tokens)
         st.session_state.api_messages = api_messages
-        # messages stores only what the student should see on screen
         st.session_state.messages = [{"role": "assistant", "content": opening_text}]
+
+        log_turn(
+            st.session_state.session_id,
+            st.session_state.profile,
+            "[SESSION STARTED]",
+            opening_text,
+            tokens,
+        )
         st.rerun()
 
 # 5. ACTIVE CHAT INTERFACE
@@ -208,7 +204,7 @@ else:
         for k, v in st.session_state.profile.items():
             st.write(f"**{k}:** {v}")
         if st.button("Reset / Change Profile"):
-            for key in ["messages", "api_messages", "profile","session_id"]:
+            for key in ["messages", "api_messages", "profile", "session_id", "log_status"]:
                 st.session_state.pop(key, None)
             st.rerun()
 
@@ -229,9 +225,17 @@ else:
                     reply_text, tokens = call_deepseek(st.session_state.api_messages)
                     st.session_state.api_messages.append({"role": "assistant", "content": reply_text})
                     st.session_state.messages.append({"role": "assistant", "content": reply_text})
-                    log_turn(st.session_state.session_id, st.session_state.profile, user_input, reply_text, tokens)
+                    log_turn(
+                        st.session_state.session_id,
+                        st.session_state.profile,
+                        user_input,
+                        reply_text,
+                        tokens,
+                    )
                 except Exception as e:
-                    # Remove the failed user message from API history so the next retry stays clean
                     st.session_state.api_messages.pop()
                     reply_text = f"Sorry, something went wrong: {e}"
             st.markdown(reply_text)
+
+    if SHOW_LOG_STATUS:
+        st.sidebar.caption(f"Log status: {st.session_state.get('log_status', 'Not called yet')}")
