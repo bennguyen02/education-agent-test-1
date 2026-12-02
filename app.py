@@ -40,6 +40,29 @@ def get_client(api_key):
 
 client = get_client(API_KEY)
 
+def log_turn(session_id, profile, user_msg, bot_reply, tokens):
+    if not LOG_WEBHOOK_URL:
+        print("LOG DEBUG: LOG_WEBHOOK_URL is empty or missing!")
+        return
+    try:
+        r = requests.post(
+            LOG_WEBHOOK_URL,
+            json={
+                "session_id": session_id,
+                "grade": profile["Grade"],
+                "major": profile["Major"],
+                "aid": profile["Aid"],
+                "clarity": profile["Clarity"],
+                "user_message": user_msg,
+                "bot_reply": bot_reply,
+                "tokens": tokens,
+            },
+            timeout=10,
+        )
+        print("LOG DEBUG:", r.status_code, r.text[:120])
+    except Exception as e:
+        print("LOG ERROR:", e)
+
 # 3. DETERMINISTIC RULE MAPPING
 GRADE_RULES = {
     "Grade 10": "Push curiosity, foundational exploration, and independent side projects. Discourage stressing over specific college rankings yet.",
