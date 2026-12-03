@@ -1,0 +1,2 @@
+This project tests AI agents tasked with helping Vietnamese students looking to study abroad. It assists with general brainstorming, refinement, and finding appropriate sources. There are (will be) other subagents tasked with specific tasks like essay editing and document preparations. 
+Chat logs of the first agent iteration can be found in the following Google Sheet: [agent log](https://docs.google.com/spreadsheets/d/11GfFk8VZ37lpkF19sYfC7JOThYKZpMocysRU4r5_ppY/edit?gid=0#gid=0)
